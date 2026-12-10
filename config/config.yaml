@@ -1,0 +1,136 @@
+# =====================================================================
+#  Conveyor Belt Monitor - central configuration
+#  All image coordinates are in pixels of the SOURCE video resolution and
+#  refer to the REFERENCE frame (the first processed frame). Camera-motion
+#  compensation maps every later frame back onto this reference.
+# =====================================================================
+
+video:
+  source: data\4156510-hd_1920_1080_30fps.mp4   # file path (relative to project root) or webcam index, e.g. 0
+  fps_override: null            # force a frame rate if the container metadata is wrong
+  use_container_timestamps: true  # true: decoder timestamps (CAP_PROP_POS_MSEC); false: frame_index / fps
+  max_frames: null              # process at most N frames (null = whole video)
+  loop: false                   # restart the file at end of stream (dashboard demo)
+
+preprocessing:
+  clahe: false                  # contrast normalisation for difficult lighting (detection input only)
+  clahe_clip_limit: 2.0
+  motion_scale: 0.5             # downscale factor for optical-flow / camera-motion grayscale
+
+detection:
+  model_path: models/parcel_yoloworld_v2m_bags.pt  # built automatically from base_model + prompts if missing (new prompts => new file name)
+  base_model: models/yolov8m-worldv2.pt        # YOLO-World v2-M: separates touching parcels better than v2-S (downloaded on first use)
+  prompts: [box, parcel, package, bag, plastic bag, sack]  # bag prompts: polybags/sacks were missed or merged with box-only prompts
+  class_name: parcel            # merge every class into this label (null keeps model class names)
+  classes: null                 # optional list of class ids to keep (closed-set models)
+  confidence: 0.10              # low on purpose: ByteTrack uses low-score boxes in its second stage
+  iou: 0.50                     # NMS IoU threshold
+  imgsz: 960                    # inference size (long side); YOLO letterboxes internally
+  device: auto                  # auto | cpu | cuda:0
+  half: true                    # FP16 on CUDA
+  agnostic_nms: true            # suppress duplicates across prompt classes
+  max_detections: 100
+  min_box_area: 1500            # px^2, rejects tiny fragments
+  roi_filter: true              # keep only detections whose bottom-centre lies on the belt ROI
+  roi_margin: 10                # px; anchor may be up to 10 px outside the ROI (absorbs residual camera-motion
+                                # error while the camera moves); NEGATIVE = must lie this far INSIDE the ROI
+  warmup: true                  # one dummy inference at start-up (stable FPS numbers)
+
+tracking:
+  track_high_thresh: 0.20       # first association stage (polybags score 0.19-0.29)
+  track_low_thresh: 0.10        # second association stage (recovers weak detections)
+  new_track_thresh: 0.20        # confidence needed to start a new track (0.30 blocked touching polybags)
+  track_buffer_s: 1.0           # keep lost tracks alive this long (occlusions / missed detections)
+  match_thresh: 0.80
+  fuse_score: true
+  stale_timeout_s: 1.5          # drop a track's history after not being seen this long
+  history_size: 120             # observations kept per track
+
+counting:
+  line: [[1150, 450], [1150, 600]] # counting line endpoints (reference-frame px); spans the belt surface only
+  direction: left_to_right       # right_to_left | left_to_right | top_to_bottom | bottom_to_top | any
+  anchor: bottom_center          # center | bottom_center (bottom-centre = where the object touches the belt)
+  hysteresis_px: 6               # dead band around the line; a crossing needs |distance| > this on both sides
+  rate_window_s: 60              # window for the objects-per-minute rate
+
+belt:
+  # Belt surface strip in reference-frame (frame 0) pixels for data/4156510-hd_1920_1080_30fps.mp4.
+  # It extends beyond frame 0 because the camera moves and reveals more belt later.
+  roi: [[200, 480], [2400, 462], [2400, 552], [200, 566]]
+  direction: [1.0, -0.008]      # direction of travel in the reference image (left -> right)
+
+camera_motion:
+  enabled: true
+  max_features: 300
+  quality_level: 0.01
+  min_distance: 10
+  min_inliers: 25
+  ransac_threshold: 1.0          # px at motion_scale
+  roi_margin: 40                 # px: exclude the belt ROI dilated by this margin
+  box_margin: 24                 # px: exclude detected objects dilated by this margin
+  redetect_interval: 10          # frames between forced re-detections of static features
+
+calibration:
+  file: null                     # optional calibration YAML (written by tools/calibrate.py); overrides the fields below
+  mode: pixel                    # pixel | scale | homography
+  pixels_per_metre: null         # for mode=scale
+  image_points: null             # for mode=homography: >= 4 [x, y] reference-frame pixels
+  world_points: null             # for mode=homography: matching [X, Y] in metres on the belt plane
+  verified: false                # true only when the dimensions were physically measured
+  notes: "Uncalibrated: speeds are reported in pixels per second."
+
+object_speed:
+  anchor: bottom_center          # point on the belt plane used for speed (bbox bottom-centre)
+  window_s: 0.6                  # least-squares velocity fit window
+  min_samples: 6
+  ema_alpha: 0.35                # temporal smoothing of successive estimates
+  edge_margin: 12                # px: samples are ignored while the box touches the frame border
+  max_gap_s: 0.5                 # restart the fit window after a gap in observations
+
+belt_speed:
+  method: lk                     # lk (sparse Lucas-Kanade, recommended) | farneback (texture-gated dense flow)
+  roi_erode: 14                  # px: shrink the belt ROI to avoid static belt edges
+  box_margin: 24                 # px: mask around detected objects (covers one frame of motion)
+  max_features: 400
+  quality_level: 0.005
+  min_distance: 6
+  min_features: 12               # minimum valid features for a measurement
+  fb_threshold: 0.8              # forward-backward error limit (px at motion_scale)
+  lk_window: 21
+  lk_levels: 3
+  farneback_grid_step: 6         # sampling step for the farneback method
+  texture_threshold: 12.0        # min gradient magnitude for farneback samples
+  smoothing_window_s: 0.5        # rolling-median window
+  ema_alpha: 0.25
+  stop_threshold_px: 12.0        # px/s below which the belt is considered stopped (pixel mode)
+  stop_threshold_m: 0.02         # m/s below which the belt is considered stopped (calibrated modes)
+  stop_min_duration_s: 0.6       # must stay below the threshold this long to declare STOPPED
+  resume_factor: 2.0             # hysteresis: RUNNING again above threshold * resume_factor
+  trend_window_s: 1.0            # window for accelerating/decelerating classification
+  trend_threshold: 0.08          # relative change over the window that counts as a trend
+  history_s: 120                 # belt speed history kept for the dashboard graph
+
+visualization:
+  draw_belt_roi: true
+  draw_belt_features: true
+  draw_trails: true
+  trail_length: 25
+  panel: true
+  font_scale: 0.8
+
+output:
+  save_video: true
+  video_dir: outputs/annotated_videos
+  filename: null                 # default: <source-stem>_annotated.mp4
+  codecs: [avc1, mp4v]           # tried in order
+  save_metrics: true
+  metrics_dir: outputs/metrics
+  log_dir: outputs/logs
+  log_level: INFO
+
+processing:
+  realtime: false                # throttle file playback to the source FPS (used by the dashboard)
+  show_window: false             # OpenCV preview window in main.py
+  parallel_stages: true          # run camera-motion + belt-speed on a worker thread while YOLO runs
+  continue_on_error: true        # skip frames whose processing raises instead of aborting
+  max_consecutive_errors: 10

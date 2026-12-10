@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+outputs\annotated_videos\5903898-hd_1920_1080_30fps_annotated.mp4
+data\5903898-hd_1920_1080_30fps.mp4
+docs\
+models\parcel_yoloworld_v2m_bags.pt
+weights\clip\ViT-B-32.pt
+models\yolov8m-worldv2.pt
+models\
